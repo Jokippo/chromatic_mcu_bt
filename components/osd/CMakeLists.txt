@@ -11,6 +11,7 @@ idf_component_register(SRCS
                         "osd.c"
                         "osd_default.c"
                         "status/brightness.c"
+                        "status/btvolume.c"
                         "status/fw.c"
                         "system/silent.c"
                         "system/serial_num.c"
@@ -21,5 +22,5 @@ idf_component_register(SRCS
                         "status/"
                         "display/"
                         "system/"
-                    REQUIRES battery common dlist menu_mgr
-                    PRIV_REQUIRES esp_app_format settings console efuse)
+                    REQUIRES battery bt_audio common dlist menu_mgr settings
+                    PRIV_REQUIRES esp_app_format console efuse)

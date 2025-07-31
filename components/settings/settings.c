@@ -20,6 +20,7 @@ static const char* NVS_KeyStr[kNumSettingKeys] = {
     [kSettingKey_ScreenTransitCtl] = "screen_transit",
     [kSettingKey_DPadCtl]          = "dpad-diag",
     [kSettingKey_LowBattIconCtl]   = "lbi-ctl",
+    [kSettingKey_BTVolume]         = "bt_volume",
 };
 
 const SettingValue_t DefaultSettings[kNumSettingKeys] = {
@@ -58,6 +59,10 @@ const SettingValue_t DefaultSettings[kNumSettingKeys] = {
     [kSettingKey_LowBattIconCtl] = {
         .eType = kSettingDataType_U8,
         .U8 = 0,
+    },
+    [kSettingKey_BTVolume] = {
+        .eType = kSettingDataType_U8,
+        .U8 = 7,
     }
 };
 

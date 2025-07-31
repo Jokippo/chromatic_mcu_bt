@@ -16,6 +16,7 @@
 #include "gfx.h"
 #include "board.h"
 #include "brightness.h"
+#include "btvolume.h"
 #include "color_correct_lcd.h"
 #include "color_correct_usb.h"
 #include "dpad_ctl.h"
@@ -33,6 +34,14 @@
 #include "settings.h"
 #include "silent.h"
 #include "pwrmgr.h"
+#include "bt_audio.h"
+#include "audio_fifo.h"
+#include "esp_task_wdt.h"
+
+/* allocate the buffer and indexes */
+uint8_t  audio_fifo[AUDIO_FIFO_SIZE];
+volatile size_t audio_head = 0;
+volatile size_t audio_tail = 0;
 
 enum {
     kLVGL_TickPeriod_us = 1000u, // 1 millisecond
@@ -129,10 +138,12 @@ static void send_lines(spi_device_handle_t spi, int ypos, uint16_t *linedata)
     }
 
     //Queue all transactions.
+    spi_transaction_t *r;
     for (x=0; x<NUMTRANS; x++) {
         ret=spi_device_queue_trans(spi, &trans[x], portMAX_DELAY);
         assert(ret==ESP_OK);
-    }
+        spi_device_get_trans_result(spi, &r, pdMS_TO_TICKS(100));
+    } 
 
     return;
     //When we are here, the SPI driver is busy (in the background) getting the transactions sent. That happens
@@ -172,6 +183,7 @@ static void persist_storage_init(void)
         [kSettingKey_ScreenTransitCtl] = ScreenTransitCtl_ApplySetting,
         [kSettingKey_DPadCtl]          = DPadCtl_ApplySetting,
         [kSettingKey_LowBattIconCtl]   = LowBattIconCtl_ApplySetting,
+        [kSettingKey_BTVolume]         = BTVolume_ApplySetting,
     };
 
     OSD_Result_t eResult;
@@ -221,9 +233,107 @@ static esp_console_repl_t *pRepl = NULL;
 static esp_console_repl_config_t ReplConfig = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
 static esp_console_dev_uart_config_t ReplHWConfig = ESP_CONSOLE_DEV_UART_CONFIG_DEFAULT();
 
+static spi_device_handle_t spi_audio;
+
+static TaskHandle_t lvglTimerHandle = NULL;
+TaskHandle_t AudioFillHandle = NULL;
+
+static void audio_spi_init(void)
+{
+    spi_device_interface_config_t acfg = {
+        .clock_speed_hz = 40 * 1000 * 1000,
+        .mode           = 0,
+        .spics_io_num   = PIN_NUM_QSPI_CS,
+        .flags          = SPI_DEVICE_HALFDUPLEX,
+        .command_bits   = 11,
+        .address_bits   = 0,
+        .dummy_bits     = 7,
+        .queue_size     = 4,
+    };
+    while (spi_bus_add_device(VSPI_HOST, &acfg, &spi_audio) != ESP_OK){
+        vTaskDelay( pdMS_TO_TICKS(10) );
+        spi_bus_remove_device(spi_audio);
+    }  
+    vTaskSuspend(lvglTimerHandle);
+}
+static void lv_spi_init(void)
+{
+    spi_device_interface_config_t devcfg={
+            .clock_speed_hz=40*1000*1000,           //Clock out at 40 MHz
+            .mode=0,                                //SPI mode 0
+            .spics_io_num=PIN_NUM_QSPI_CS,
+            .queue_size=NUMTRANS,
+            .pre_cb=NULL,
+            .flags=SPI_DEVICE_HALFDUPLEX,
+            .cs_ena_pretrans=3,
+            .cs_ena_posttrans=3,
+            .command_bits=11,
+            .address_bits=32,
+            .dummy_bits=3,
+            .post_cb=notify_lvgl_flush_ready
+        };
+        vTaskResume(lvglTimerHandle);
+        while (spi_bus_add_device(VSPI_HOST, &devcfg, &spi) != ESP_OK){
+            vTaskDelay( pdMS_TO_TICKS(10) );
+            spi_bus_remove_device(spi);
+        }
+        
+}
+/* ----------- Audio fill ------------- */
+#define AUDIO_CHUNK  128
+
+static void audio_fill_task(void *arg)
+{
+    static bool switchSPI = 0;
+    ESP_LOGI("AUDIO", "audio_fill_task running on core %d", xPortGetCoreID());
+
+    spi_transaction_t t = {
+        .cmd      = 0x015,
+        .addr     = 0x00000000,
+        .rxlength = AUDIO_CHUNK * 8,
+        .length   = 0
+    };
+    
+
+    for (;;) {
+        if (!OSD_IsVisible() && switchSPI){
+            audio_spi_init();
+        }
+        if (OSD_IsVisible() && !switchSPI){
+            lv_spi_init();
+        }
+
+        switchSPI = OSD_IsVisible();
+        
+        // space in ring?
+        size_t next = (audio_head + AUDIO_CHUNK) % AUDIO_FIFO_SIZE;
+        if (next == audio_tail) {            // FIFO full
+            //ESP_LOGI("AUDIO", "ring full, wait");
+            vTaskDelay(pdMS_TO_TICKS(2));
+            continue;
+        }
+
+        t.rx_buffer = &audio_fifo[audio_head];
+        
+        spi_device_queue_trans(spi_audio, &t, 0);
+        spi_transaction_t *r;
+        spi_device_get_trans_result(spi_audio, &r, pdMS_TO_TICKS(50));
+
+        //uint16_t *w = (uint16_t *)&audio_fifo[audio_head];
+        //ESP_LOGI("AUDIO", "OK  w0=%04X w1=%04X w2=%04X w3=%04X",
+        //         w[0], w[1], w[2], w[3]);    
+        
+        audio_head = next;
+    }
+}
+
+
 void app_main(void)
 {
     persist_storage_init();
+
+    bt_audio_start();          // bt init
+
     Mutex_Init();
 
     // Set up the system management UART to/from the FPGA
@@ -265,26 +375,16 @@ void app_main(void)
         .max_transfer_sz=(BYTESPERXFER*8)+46,
         .flags=SPICOMMON_BUSFLAG_QUAD | SPICOMMON_BUSFLAG_MASTER
     };
-    spi_device_interface_config_t devcfg={
-        .clock_speed_hz=40*1000*1000,           //Clock out at 40 MHz
-        .mode=0,                                //SPI mode 0
-        .spics_io_num=PIN_NUM_QSPI_CS,
-        .queue_size=NUMTRANS,
-        .pre_cb=NULL,
-        .flags=SPI_DEVICE_HALFDUPLEX,
-        .cs_ena_pretrans=3,
-        .cs_ena_posttrans=3,
-        .command_bits=11,
-        .address_bits=32,
-        .dummy_bits=3,
-        .post_cb=notify_lvgl_flush_ready
-    };
+
+    xTaskCreatePinnedToCore(lvglTimerTask, "lvgl Timer", kTimerTask_StackDepth, NULL, 4, &lvglTimerHandle, 1);
 
     //Initialize the SPI bus
     esp_err_t ret=spi_bus_initialize(VSPI_HOST, &buscfg, SPI_DMA_CH_AUTO);
     ESP_ERROR_CHECK(ret);
-    ret=spi_bus_add_device(VSPI_HOST, &devcfg, &spi);
-    ESP_ERROR_CHECK(ret);
+    lv_spi_init();
+
+    xTaskCreatePinnedToCore(audio_fill_task, "audio_fill",4096, NULL,2, &AudioFillHandle, 1);
+    vTaskSuspend(AudioFillHandle);
 
     ESP_LOGI(TAG, "Initialize LVGL library");
     lv_init();
@@ -325,7 +425,6 @@ void app_main(void)
 
     Gfx_Start(scr);
 
-    xTaskCreatePinnedToCore(lvglTimerTask, "lvgl Timer", kTimerTask_StackDepth, NULL, 4, NULL, 1);
 
     // These tasks are started in the "paused" state
     xTaskCreate(FPGA_RxTask, "fpga_rx_task", kFPGARxTask_StackDepth, NULL, kFPGARxTask_Priority, FPGA_GetRxTaskHandle());
