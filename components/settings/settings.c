@@ -21,6 +21,7 @@ static const char* NVS_KeyStr[kNumSettingKeys] = {
     [kSettingKey_DPadCtl]          = "dpad-diag",
     [kSettingKey_LowBattIconCtl]   = "lbi-ctl",
     [kSettingKey_PaletteStyleID]   = "plt-style-id",
+	[kSettingKey_BTVolume]         = "bt_volume",
 };
 
 const SettingValue_t DefaultSettings[kNumSettingKeys] = {
@@ -63,7 +64,11 @@ const SettingValue_t DefaultSettings[kNumSettingKeys] = {
     [kSettingKey_PaletteStyleID] = {
         .eType = kSettingDataType_U8,
         .U8 = 0,
-    }
+    },
+    [kSettingKey_BTVolume] = {
+        .eType = kSettingDataType_U8,
+        .U8 = 7,
+	}
 };
 
 static const char* TAG = "Settings";
