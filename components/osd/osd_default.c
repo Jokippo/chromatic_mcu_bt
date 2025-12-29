@@ -8,6 +8,7 @@
 #include "tab_table.h"
 #include "status/fw.h"
 #include "status/brightness.h"
+#include "status/btvolume.h"
 #include "controls/dpad_ctl.h"
 #include "controls/hotkeys.h"
 #include "palette/style.h"
@@ -127,6 +128,21 @@ static void CreateMenuStatus(lv_obj_t *const pScreen)
     if ((eResult = Tab_AddItem(pList, &SilentMode, pScreen)) != kOSD_Result_Ok)
     {
         ESP_LOGE(TAG, "%s tab item init failed %d", SilentMode.Widget.Name, eResult);
+        return;
+    }
+	
+	static TabItem_t BTVolume = {
+        .Widget = {
+            .Name = "BLUETOOTH",
+            .fnDraw = BTVolume_Draw,
+            .fnOnTransition = BTVolume_OnTransition,
+            .fnOnButton = BTVolume_OnButton,
+        },
+    };
+
+    if ((eResult = Tab_AddItem(pList, &BTVolume, pScreen)) != kOSD_Result_Ok)
+    {
+        ESP_LOGE(TAG, "%s tab item init failed %d", Tab_Status.Widget.Name, eResult);
         return;
     }
 
